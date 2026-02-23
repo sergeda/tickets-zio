@@ -1,6 +1,6 @@
 # Tickets4Sale
 
-A ticket inventory service for theater shows, built with Scala 3 and ZIO. It loads show data from a CSV file at startup, holds it in memory, and exposes a REST endpoint to query available shows by date with genre-based pricing and time-based discounts.
+A ticket inventory service for theater shows, built with Scala 3 and ZIO. It loads show data from a CSV file at startup, holds it in memory, and exposes REST endpoints to query available shows by date and to order tickets with genre-based pricing, time-based discounts, and overbooking protection.
 
 ## Design Considerations
 
@@ -10,7 +10,11 @@ The application is built entirely on the ZIO effect system. All side effects (fi
 
 ### In-Memory, Precomputed Data
 
-Show data is loaded from CSV and fully prepared at startup: final performance dates, discount dates, and discounted prices are all precomputed into `PreparedShow` records stored in a `ConcurrentMap` keyed by genre. This means query-time work is limited to date filtering and JSON serialization — no config lookups or price calculations happen per request.
+Show data is loaded from CSV and fully prepared at startup: final performance dates, discount dates, and discounted prices are all precomputed into `PreparedShow` records stored in an immutable `Map` keyed by genre. This means query-time work is limited to date filtering and JSON serialization — no config lookups or price calculations happen per request.
+
+### Atomic Ticket Sales
+
+Sold ticket counts are tracked in a ZIO `TMap` (Software Transactional Memory) keyed by (show title, performance date). Orders run inside an STM transaction that atomically reads the current count, checks availability, and updates — ensuring no overbooking under concurrent access.
 
 ### Fail-Fast Configuration Validation
 
@@ -24,8 +28,8 @@ All prices are represented as `BigDecimal` throughout the domain — from config
 
 The codebase is organized into distinct layers:
 
-- **Models** (`models/`) — Domain types: `Show`, `PreparedShow`, `ShowEntry`, `GenreGroup`, `InventoryResponse`
-- **Service** (`InventoryService`) — Core business logic: CSV loading, show preparation, date-filtered inventory queries
+- **Models** (`models/`) — Domain types: `Show`, `PreparedShow`, `ShowEntry`, `GenreGroup`, `InventoryResponse`, `OrderRequest`, `OrderSuccess`, `OrderFailure`
+- **Service** (`InventoryService`) — Core business logic: CSV loading, show preparation, date-filtered inventory queries, ticket ordering with overbooking protection
 - **Handler** (`handlers/`) — Bridges HTTP requests to service calls, handles date parsing and error responses
 - **Routes** (`routes/`) — HTTP routing definitions using zio-http's `Routes` DSL
 - **Codecs** (`codecs/`) — JSON encoder derivations via zio-json
@@ -34,13 +38,6 @@ The codebase is organized into distinct layers:
 ### Error Handling
 
 Errors are modeled as sealed traits (`ConfigError`, `InventoryError`) with descriptive messages, propagated through ZIO's typed error channel. Invalid API input (e.g. malformed dates) returns HTTP 400 with an error message.
-
-## Prerequisites
-
-- **JDK 11+** (tested with JDK 17+)
-- **sbt 1.10.7+** (declared in `project/build.properties`)
-
-No database or external services are required — the application is fully standalone.
 
 ## Configuration
 
@@ -80,7 +77,11 @@ The Play That Goes Wrong,2026-03-01,Comedy
 sbt run
 ```
 
-This starts an HTTP server on the default port (8080). Query the inventory endpoint with a date:
+This starts an HTTP server on the default port (8080).
+
+### Query inventory
+
+Query available shows for a given date:
 
 ```bash
 curl http://localhost:8080/inventory/2026-02-15
@@ -110,10 +111,45 @@ Example response:
 
 Shows only appear if the query date falls within their run period (opening day through opening day + `showRunDays`). Prices reflect the base genre price, or the discounted price if the show has been running for `discountStartDay` or more days. Requests for past dates (strictly before today) are rejected with HTTP 400.
 
+### Order tickets
+
+Purchase tickets for a specific show and performance date:
+
+```bash
+curl -X POST http://localhost:8080/inventory/order \
+  -H "Content-Type: application/json" \
+  -d '{"show": "Cats", "performance_date": "2026-02-15", "tickets": 10}'
+```
+
+Successful response:
+
+```json
+{
+  "status": "success",
+  "show": "Cats",
+  "performance_date": "2026-02-15",
+  "tickets_bought": 10,
+  "tickets_available": 90
+}
+```
+
+Failed response (insufficient tickets):
+
+```json
+{
+  "status": "failure",
+  "show": "Cats",
+  "performance_date": "2026-02-15",
+  "message": "Ordered 10 tickets, but only 9 are available"
+}
+```
+
+Orders are all-or-nothing: if the requested number exceeds availability, no tickets are sold. The inventory endpoint reflects updated availability after successful orders. Overbooking is impossible — concurrent orders are handled atomically per show/date.
+
 ## Running Tests
 
 ```bash
 sbt test
 ```
 
-Tests cover configuration validation, CSV parsing, date filtering, pricing logic, and HTTP endpoint behavior using ZIO Test.
+Tests cover configuration validation, CSV parsing, date filtering, pricing logic, ticket ordering (including concurrency), and HTTP endpoint behavior using ZIO Test.

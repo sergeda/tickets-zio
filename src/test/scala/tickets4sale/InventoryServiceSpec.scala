@@ -138,6 +138,73 @@ object InventoryServiceSpec extends ZIOSpecDefault {
           resp.inventory.head.shows.head.price == BigDecimal("47.24") // 70.50 * 0.67 = 47.235, rounded to 47.24
         )
       }
+    ),
+    suite("Ticket ordering")(
+      test("successful order returns OrderSuccess with correct ticketsBought and decremented ticketsAvailable") {
+        for {
+          service <- makeService(List(testShow))
+          result  <- service.orderTickets(testShow.title, testDate, 10)
+        } yield assertTrue(
+          result.isRight,
+          result.toOption.get.ticketsBought == 10,
+          result.toOption.get.ticketsAvailable == 40
+        )
+      },
+      test("order exceeding available tickets returns OrderFailure with descriptive message") {
+        for {
+          service <- makeService(List(testShow))
+          result  <- service.orderTickets(testShow.title, testDate, 60)
+        } yield assertTrue(
+          result.isLeft,
+          result.swap.toOption.get.message.contains("Ordered 60 tickets, but only 50 are available")
+        )
+      },
+      test("order for non-existent show fails") {
+        for {
+          service <- makeService(List(testShow))
+          result  <- service.orderTickets("Non-existent Show", testDate, 10)
+        } yield assertTrue(
+          result.isLeft,
+          result.swap.toOption.get.message.contains("not found")
+        )
+      },
+      test("order for date outside show's run period fails") {
+        for {
+          service <- makeService(List(testShow))
+          result  <- service.orderTickets(testShow.title, LocalDate.parse("2027-01-01"), 10)
+        } yield assertTrue(
+          result.isLeft,
+          result.swap.toOption.get.message.contains("outside the show's run period")
+        )
+      },
+      test("sequential orders accumulate correctly") {
+        for {
+          service   <- makeService(List(testShow))
+          result1   <- service.orderTickets(testShow.title, testDate, 30)
+          result2   <- service.orderTickets(testShow.title, testDate, 15)
+          inventory <- service.getInventory(testDate)
+        } yield assertTrue(
+          result1.toOption.get.ticketsAvailable == 20,
+          result2.toOption.get.ticketsAvailable == 5,
+          inventory.inventory.head.shows.head.ticketsAvailable == 5
+        )
+      },
+      test("concurrent orders cannot exceed capacity") {
+        for {
+          service <- makeService(List(testShow))
+          // Fire 20 parallel orders of 10 tickets each = 200 total, but capacity is only 50
+          results <- ZIO.foreachPar(1 to 20)(_ => service.orderTickets(testShow.title, testDate, 10))
+          inventory <- service.getInventory(testDate)
+          successfulOrders = results.count(_.isRight)
+          failedOrders = results.count(_.isLeft)
+          totalBought = results.collect { case Right(s) => s.ticketsBought }.sum
+        } yield assertTrue(
+          successfulOrders == 5, // Only 5 orders should succeed
+          failedOrders == 15,
+          totalBought == 50, // Total sold should be exactly capacity
+          inventory.inventory.head.shows.head.ticketsAvailable == 0
+        )
+      }
     )
   )
 }

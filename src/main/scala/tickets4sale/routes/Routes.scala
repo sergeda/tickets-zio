@@ -10,6 +10,9 @@ object Routes {
     HttpRoutes(
       Method.GET / "inventory" / string("date") -> handler { (dateStr: String, _: Request) =>
         InventoryHandler.getInventory(dateStr)
+      },
+      Method.POST / "inventory" / "order" -> handler { (request: Request) =>
+        InventoryHandler.postOrder(request)
       }
     )
 }

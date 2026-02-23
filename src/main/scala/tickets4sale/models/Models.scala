@@ -15,3 +15,24 @@ case class PreparedShow(
 case class ShowEntry(title: String, @jsonField("tickets_available") ticketsAvailable: Int, price: BigDecimal)
 case class GenreGroup(genre: String, shows: List[ShowEntry])
 case class InventoryResponse(inventory: List[GenreGroup])
+
+case class OrderRequest(
+  show: String,
+  @jsonField("performance_date") performanceDate: String,
+  tickets: Int
+)
+
+case class OrderSuccess(
+  status: String,
+  show: String,
+  @jsonField("performance_date") performanceDate: String,
+  @jsonField("tickets_bought") ticketsBought: Int,
+  @jsonField("tickets_available") ticketsAvailable: Int
+)
+
+case class OrderFailure(
+  status: String,
+  show: String,
+  @jsonField("performance_date") performanceDate: String,
+  message: String
+)

@@ -19,6 +19,7 @@ object TestFixtures {
     discountPercent = 20
   )
 
+  val testShow: Show = Show("Test Show", LocalDate.parse("2026-01-01"), "Drama")
   val testDate: LocalDate = LocalDate.parse("2026-02-01")
 
   def makeService(shows: List[Show], config: AppConfig = dummyConfig): UIO[InventoryService] =
